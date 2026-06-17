@@ -1,5 +1,4 @@
 <?php
-// ── Koneksi database & sesi ──
 session_start();
 $is_admin = isset($_SESSION['is_admin']) && $_SESSION['is_admin'] === true;
 
@@ -11,13 +10,11 @@ $db   = "db_spk_korean";
 $conn = new mysqli($host, $user, $pass, $db);
 if ($conn->connect_error) die("Koneksi gagal: " . $conn->connect_error);
 
-// Tambahkan kolom manual_status bila belum ada
 $colCheck = $conn->query("SHOW COLUMNS FROM peserta LIKE 'manual_status'");
 if ($colCheck && $colCheck->num_rows === 0) {
     $conn->query("ALTER TABLE peserta ADD COLUMN manual_status VARCHAR(20) DEFAULT NULL");
 }
 
-// Handle actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!empty($_POST['delete_id'])) {
         $id = (int)$_POST['delete_id'];
@@ -35,33 +32,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ─────────────────────────────────────────────
-//  AHP — Matriks Perbandingan Berpasangan
-//  Kriteria (6):
-//   K1 = Tempat Tinggal & Kesanggupan Offline  (max 2)
-//   K2 = Pernah Mengikuti Program Serupa        (max 2)
-//   K3 = Motivasi & Minat                       (max 5)
-//   K4 = Kesiapan & Pengetahuan Dasar           (max 10)
-//   K5 = Pengalaman & Keterampilan              (max 8)
-//   K6 = Komitmen Waktu                         (max 3)
-//
-//  Skala Saaty: 1=sama, 3=sedikit lebih, 5=lebih, 7=jauh lebih, 9=mutlak lebih
-// ─────────────────────────────────────────────
 $n = 6;
-
-// Matriks perbandingan berpasangan (baris = kriteria ke-i lebih dari kolom ke-j)
-// Urutan: K1, K2, K3, K4, K5, K6
 $ahp_matrix = [
-  //  K1     K2     K3     K4     K5     K6
-    [1,     1,     1/3,   1/5,   1/4,   1/2],  // K1
-    [1,     1,     1/3,   1/5,   1/4,   1/2],  // K2
-    [3,     3,     1,     1/3,   1/2,   2  ],  // K3
-    [5,     5,     3,     1,     2,     3  ],  // K4
-    [4,     4,     2,     1/2,   1,     2  ],  // K5
-    [2,     2,     1/2,   1/3,   1/2,   1  ],  // K6
+ 
+    [1,         3,        1,     5,     5,     1    ],
+    [1/3,       1,        1/3,   2,     2,     0.33 ], 
+    [1,         3,        1,     5,     5,     1    ],  
+    [1/5,       1/2,      1/5,   1,     1,     1/5  ], 
+    [1/5,       1/2,      1/5,   1,     1,     1/5  ],  
+    [1,         3,        1,     5,     5,     1    ], 
 ];
 
-// Hitung bobot AHP (normalized column)
 $col_sum = array_fill(0, $n, 0.0);
 for ($i = 0; $i < $n; $i++)
     for ($j = 0; $j < $n; $j++)
@@ -79,34 +60,23 @@ for ($i = 0; $i < $n; $i++) {
     $ahp_weights[$i] = $row_sum / $n;
 }
 
-// Consistency Check (CI, CR)
-// RI values for n=1..10: 0, 0, 0.58, 0.90, 1.12, 1.24, 1.32, 1.41, 1.45, 1.49
 $RI = [0, 0, 0, 0.58, 0.90, 1.12, 1.24, 1.32, 1.41, 1.45, 1.49];
-
 $lambda_max = 0;
 for ($j = 0; $j < $n; $j++) {
-    $weighted_sum = 0;
-    for ($i = 0; $i < $n; $i++)
-        $weighted_sum += $ahp_matrix[$i][$j] * $ahp_weights[$i];
-    $lambda_max += $weighted_sum / $ahp_weights[$j];
+    $lambda_max += $col_sum[$j] * $ahp_weights[$j];
 }
-$lambda_max /= $n;
 
 $CI = ($lambda_max - $n) / ($n - 1);
 $CR = ($RI[$n] > 0) ? $CI / $RI[$n] : 0;
 $cr_ok = $CR <= 0.1;
 
-// ─────────────────────────────────────────────
-//  Ambil data peserta
-// ─────────────────────────────────────────────
 $fields = ['kriteria_1','kriteria_2','kriteria_3','kriteria_4','kriteria_5','kriteria_6'];
-$max_values = [2, 2, 5, 10, 8, 3]; // skor maksimal per kriteria
+$max_values = [2, 2, 5, 10, 8, 3];
 
 $peserta_query = $conn->query("SELECT * FROM peserta ORDER BY jenis_kelas ASC");
 $all_peserta = [];
 while ($row = $peserta_query->fetch_assoc()) $all_peserta[] = $row;
 
-// Nama label kriteria
 $kriteria_labels = [
     'K1' => 'Tempat Tinggal & Kesanggupan Offline',
     'K2' => 'Pernah Mengikuti Program Serupa',
@@ -116,7 +86,6 @@ $kriteria_labels = [
     'K6' => 'Komitmen Waktu',
 ];
 
-// Hitung skor AHP setiap peserta (normalisasi linear: nilai/max)
 foreach ($all_peserta as &$p) {
     $skor_ahp = 0;
     $skor_raw = 0;
@@ -130,7 +99,6 @@ foreach ($all_peserta as &$p) {
 }
 unset($p);
 
-// Kelompok per kelas & ranking
 $kelas_groups = [];
 foreach ($all_peserta as $p) $kelas_groups[$p['jenis_kelas']][] = $p;
 
@@ -157,7 +125,6 @@ foreach ($sorted_peserta as $p) {
 
 $conn->close();
 
-// Siapkan data bobot untuk modal
 $bobot_display = [];
 $kode_list = array_keys($kriteria_labels);
 foreach ($ahp_weights as $i => $w) {
@@ -290,12 +257,12 @@ foreach ($ahp_weights as $i => $w) {
     <div class="page-header">
         <div class="page-header-text">
             <h1>Hasil Seleksi</h1>
-            <p>Ranking peserta berdasarkan metode AHP (Analytic Hierarchy Process) — maks. 30 per kelas</p>
+            <p>Ranking peserta berdasarkan metode AHP (Analytic Hierarchy Process)</p>
         </div>
         <div style="font-size:2.5rem;font-weight:900;color:var(--yellow);text-shadow:3px 3px 0 #1a237e;line-height:1;user-select:none">기초 한국어</div>
     </div>
 
-    <!-- Stat Cards -->
+  
     <div class="stats">
         <div class="stat-card">
             <div class="stat-icon si-yellow">🏆</div>
@@ -315,7 +282,6 @@ foreach ($ahp_weights as $i => $w) {
         </div>
     </div>
 
-    <!-- AHP Info Bar -->
     <div class="ahp-bar">
         <span style="font-weight:700;color:var(--navy);font-size:.85rem;">⚖️ Metode: AHP</span>
         <span class="sep">|</span>
@@ -393,16 +359,6 @@ foreach ($ahp_weights as $i => $w) {
                         <?= $p['status']==='Lolos' ? '✓' : '✗' ?> <?= htmlspecialchars($p['status']) ?>
                     </span></td>
                     <td>
-                        <?php if ($is_admin): ?>
-                        <form method="POST" style="display:inline-block;margin-right:.4rem">
-                            <input type="hidden" name="set_status_id" value="<?= (int)($p['id_peserta'] ?? 0) ?>">
-                            <select name="manual_status" onchange="this.form.submit()" style="font-size:.78rem;padding:.2rem .4rem">
-                                <option value="" <?= empty($p['manual_status']) ? 'selected' : '' ?>>Default</option>
-                                <option value="Lolos" <?= ($p['manual_status']==='Lolos') ? 'selected' : '' ?>>Lolos</option>
-                                <option value="Tidak Lolos" <?= ($p['manual_status']==='Tidak Lolos') ? 'selected' : '' ?>>Tidak Lolos</option>
-                            </select>
-                        </form>
-                        <?php endif; ?>
                         <form method="POST" onsubmit="return confirm('Hapus peserta ini?')" style="display:inline-block">
                             <input type="hidden" name="delete_id" value="<?= (int)($p['id_peserta'] ?? 0) ?>">
                             <button type="submit" class="trash-btn" aria-label="Hapus">🗑️</button>
@@ -420,7 +376,6 @@ foreach ($ahp_weights as $i => $w) {
 
 </main>
 
-<!-- ── Modal Detail Bobot AHP ── -->
 <div class="modal-overlay" id="modalAHP">
     <div class="modal">
         <h2>⚖️ Detail Perhitungan AHP</h2>
@@ -529,7 +484,6 @@ function switchTab(tab, btn) {
     curPage = 1; render();
 }
 
-// Tutup modal klik di luar
 document.getElementById('modalAHP').addEventListener('click', function(e) {
     if (e.target === this) this.classList.remove('open');
 });
